@@ -1,4 +1,4 @@
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import { db } from "~/db";
 import {
   userBadges,
@@ -141,4 +141,87 @@ function insertBadge(userId: number, type: BadgeType, targetId: number) {
     .returning()
     .get();
   return !!inserted;
+}
+
+// ─── Achievements ───
+
+export type UserBadge = {
+  type: BadgeType;
+  title: string;
+  awardedAt: string;
+};
+
+export type CourseBadgeGroup = {
+  courseId: number;
+  courseTitle: string;
+  badges: UserBadge[];
+};
+
+/**
+ * Returns every badge `userId` holds, with display data, grouped by course.
+ * Badges within a group, and the groups themselves, are ordered by earliest
+ * award. A badge whose course or module has since been deleted has no display
+ * data to show and is omitted (the badge row itself is kept).
+ */
+export function getBadgesForUser(userId: number): CourseBadgeGroup[] {
+  const courseBadges = db
+    .select({
+      id: userBadges.id,
+      type: userBadges.type,
+      awardedAt: userBadges.awardedAt,
+      courseId: courses.id,
+      courseTitle: courses.title,
+      moduleTitle: sql<string | null>`null`,
+    })
+    .from(userBadges)
+    .innerJoin(courses, eq(userBadges.targetId, courses.id))
+    .where(
+      and(
+        eq(userBadges.userId, userId),
+        eq(userBadges.type, BadgeType.CourseCompleted)
+      )
+    )
+    .all();
+
+  const moduleBadges = db
+    .select({
+      id: userBadges.id,
+      type: userBadges.type,
+      awardedAt: userBadges.awardedAt,
+      courseId: courses.id,
+      courseTitle: courses.title,
+      moduleTitle: modules.title,
+    })
+    .from(userBadges)
+    .innerJoin(modules, eq(userBadges.targetId, modules.id))
+    .innerJoin(courses, eq(modules.courseId, courses.id))
+    .where(
+      and(
+        eq(userBadges.userId, userId),
+        eq(userBadges.type, BadgeType.ModuleMastered)
+      )
+    )
+    .all();
+
+  const rows = [...courseBadges, ...moduleBadges].sort(
+    (a, b) => a.awardedAt.localeCompare(b.awardedAt) || a.id - b.id
+  );
+
+  const groups = new Map<number, CourseBadgeGroup>();
+  for (const row of rows) {
+    let group = groups.get(row.courseId);
+    if (!group) {
+      group = { courseId: row.courseId, courseTitle: row.courseTitle, badges: [] };
+      groups.set(row.courseId, group);
+    }
+    group.badges.push({
+      type: row.type,
+      title:
+        row.type === BadgeType.ModuleMastered
+          ? `Mastered: ${row.moduleTitle}`
+          : `Completed: ${row.courseTitle}`,
+      awardedAt: row.awardedAt,
+    });
+  }
+  return [...groups.values()];
 }
