@@ -71,6 +71,7 @@ describe("badgeService", () => {
       expect(awarded).toEqual([
         {
           type: schema.BadgeType.CourseCompleted,
+          targetId: base.course.id,
           title: "Completed: Test Course",
           courseTitle: "Test Course",
         },
@@ -131,7 +132,7 @@ describe("badgeService", () => {
   describe("awardBadgesForLesson — module mastered", () => {
     it("awards the module badge when the last unpassed quiz in the module is passed", () => {
       enrollUser(base.user.id, base.course.id, false, false);
-      const { lessons } = createModuleWithLessons(base.course.id, "Basics", 1, 3);
+      const { module, lessons } = createModuleWithLessons(base.course.id, "Basics", 1, 3);
       const q1 = createQuiz(lessons[0].id, "Quiz 1", 0.7);
       const q2 = createQuiz(lessons[1].id, "Quiz 2", 0.7);
       recordAttempt(base.user.id, q1.id, 1, true);
@@ -143,6 +144,7 @@ describe("badgeService", () => {
       expect(awardBadgesForLesson(base.user.id, lessons[1].id)).toEqual([
         {
           type: schema.BadgeType.ModuleMastered,
+          targetId: module.id,
           title: "Mastered: Basics",
           courseTitle: "Test Course",
           moduleTitle: "Basics",
@@ -171,7 +173,7 @@ describe("badgeService", () => {
 
     it("still awards the module badge when a failed retake follows a pass", () => {
       enrollUser(base.user.id, base.course.id, false, false);
-      const { lessons } = createModuleWithLessons(base.course.id, "Basics", 1, 1);
+      const { module, lessons } = createModuleWithLessons(base.course.id, "Basics", 1, 1);
       const quiz = createQuiz(lessons[0].id, "Quiz", 0.7);
       recordAttempt(base.user.id, quiz.id, 0.9, true);
       recordAttempt(base.user.id, quiz.id, 0.1, false);
@@ -179,6 +181,7 @@ describe("badgeService", () => {
       expect(awardBadgesForLesson(base.user.id, lessons[0].id)).toEqual([
         {
           type: schema.BadgeType.ModuleMastered,
+          targetId: module.id,
           title: "Mastered: Basics",
           courseTitle: "Test Course",
           moduleTitle: "Basics",
@@ -213,7 +216,7 @@ describe("badgeService", () => {
 
     it("returns both a module badge and a course badge from one call", () => {
       enrollUser(base.user.id, base.course.id, false, false);
-      const { lessons } = createModuleWithLessons(base.course.id, "Final", 1, 1);
+      const { module, lessons } = createModuleWithLessons(base.course.id, "Final", 1, 1);
       const quiz = createQuiz(lessons[0].id, "Quiz", 0.7);
       markLessonComplete(base.user.id, lessons[0].id);
       recordAttempt(base.user.id, quiz.id, 1, true);
@@ -221,12 +224,14 @@ describe("badgeService", () => {
       expect(awardBadgesForLesson(base.user.id, lessons[0].id)).toEqual([
         {
           type: schema.BadgeType.ModuleMastered,
+          targetId: module.id,
           title: "Mastered: Final",
           courseTitle: "Test Course",
           moduleTitle: "Final",
         },
         {
           type: schema.BadgeType.CourseCompleted,
+          targetId: base.course.id,
           title: "Completed: Test Course",
           courseTitle: "Test Course",
         },
@@ -466,6 +471,57 @@ describe("badgeService", () => {
       awardBadgesForLesson(base.user.id, lessons[0].id);
 
       expect(backfillBadges()).toEqual([]);
+    });
+
+    // Legacy rows may be Completed without a completion timestamp.
+    function insertCompletedWithoutTimestamp(lessonId: number) {
+      testDb
+        .insert(schema.lessonProgress)
+        .values({
+          userId: base.user.id,
+          lessonId,
+          status: schema.LessonProgressStatus.Completed,
+          completedAt: null,
+        })
+        .run();
+    }
+
+    it("dates the course badge to the enrollment completion when lesson timestamps are missing", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const { lessons } = createModuleWithLessons(base.course.id, "M", 1, 2);
+      insertCompletedWithoutTimestamp(lessons[0].id);
+      insertCompletedWithoutTimestamp(lessons[1].id);
+      at("2026-01-06T10:00:00.000Z");
+      markEnrollmentComplete(base.user.id, base.course.id);
+      vi.useRealTimers();
+
+      expect(backfillBadges()).toEqual([
+        {
+          userId: base.user.id,
+          type: schema.BadgeType.CourseCompleted,
+          targetId: base.course.id,
+          awardedAt: "2026-01-06T10:00:00.000Z",
+        },
+      ]);
+    });
+
+    it("dates the course badge, and the enrollment completion, to now when no timestamp exists", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const { lessons } = createModuleWithLessons(base.course.id, "M", 1, 1);
+      insertCompletedWithoutTimestamp(lessons[0].id);
+      at("2026-03-01T12:00:00.000Z");
+
+      expect(backfillBadges()).toEqual([
+        {
+          userId: base.user.id,
+          type: schema.BadgeType.CourseCompleted,
+          targetId: base.course.id,
+          awardedAt: "2026-03-01T12:00:00.000Z",
+        },
+      ]);
+      expect(findEnrollment(base.user.id, base.course.id)?.completedAt).toBe(
+        "2026-03-01T12:00:00.000Z"
+      );
     });
 
     it("awards no course badge for a course with zero lessons", () => {

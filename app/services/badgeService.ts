@@ -1,4 +1,4 @@
-import { eq, and, isNull, sql } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import { db } from "~/db";
 import {
   userBadges,
@@ -12,7 +12,11 @@ import {
   BadgeType,
   LessonProgressStatus,
 } from "~/db/schema";
-import { findEnrollment, markEnrollmentComplete } from "./enrollmentService";
+import {
+  findEnrollment,
+  markEnrollmentComplete,
+  setEnrollmentCompletedAtIfUnset,
+} from "./enrollmentService";
 
 // ─── Badge Service ───
 // Awards badges for course completion and module mastery. Badges are
@@ -21,6 +25,8 @@ import { findEnrollment, markEnrollmentComplete } from "./enrollmentService";
 
 export type AwardedBadge = {
   type: BadgeType;
+  /** The course id for course_completed badges, the module id otherwise. */
+  targetId: number;
   title: string;
   courseTitle: string;
   /** Set for module_mastered badges. */
@@ -52,84 +58,36 @@ export function awardBadgesForLesson(
 
   if (!findEnrollment(userId, context.courseId)) return [];
 
+  const { moduleId, moduleTitle, courseId, courseTitle } = context;
   const awarded: AwardedBadge[] = [];
 
-  if (isModuleMastered(userId, context.moduleId)) {
-    if (insertBadge(userId, BadgeType.ModuleMastered, context.moduleId)) {
-      awarded.push({
-        type: BadgeType.ModuleMastered,
-        title: `Mastered: ${context.moduleTitle}`,
-        courseTitle: context.courseTitle,
-        moduleTitle: context.moduleTitle,
-      });
-    }
+  if (
+    moduleMasteredAt(userId, moduleId) &&
+    insertBadge(userId, BadgeType.ModuleMastered, moduleId)
+  ) {
+    awarded.push({
+      type: BadgeType.ModuleMastered,
+      targetId: moduleId,
+      title: badgeTitle(BadgeType.ModuleMastered, courseTitle, moduleTitle),
+      courseTitle,
+      moduleTitle,
+    });
   }
 
-  if (isCourseComplete(userId, context.courseId)) {
-    if (insertBadge(userId, BadgeType.CourseCompleted, context.courseId)) {
-      markEnrollmentComplete(userId, context.courseId);
-      awarded.push({
-        type: BadgeType.CourseCompleted,
-        title: `Completed: ${context.courseTitle}`,
-        courseTitle: context.courseTitle,
-      });
-    }
+  if (
+    courseCompletion(userId, courseId) &&
+    insertBadge(userId, BadgeType.CourseCompleted, courseId)
+  ) {
+    markEnrollmentComplete(userId, courseId);
+    awarded.push({
+      type: BadgeType.CourseCompleted,
+      targetId: courseId,
+      title: badgeTitle(BadgeType.CourseCompleted, courseTitle),
+      courseTitle,
+    });
   }
 
   return awarded;
-}
-
-// A course qualifies when it has at least one lesson and every lesson is
-// completed by the user. Quizzes are not required.
-function isCourseComplete(userId: number, courseId: number) {
-  const rows = db
-    .select({ status: lessonProgress.status })
-    .from(lessons)
-    .innerJoin(modules, eq(lessons.moduleId, modules.id))
-    .leftJoin(
-      lessonProgress,
-      and(
-        eq(lessonProgress.lessonId, lessons.id),
-        eq(lessonProgress.userId, userId)
-      )
-    )
-    .where(eq(modules.courseId, courseId))
-    .all();
-
-  return (
-    rows.length > 0 &&
-    rows.every((row) => row.status === LessonProgressStatus.Completed)
-  );
-}
-
-// A module qualifies when it has at least one quiz and every quiz has at least
-// one passing attempt by the user. Later failed attempts do not matter.
-function isModuleMastered(userId: number, moduleId: number) {
-  const rows = db
-    .select({ quizId: quizzes.id, passedAttemptId: quizAttempts.id })
-    .from(quizzes)
-    .innerJoin(lessons, eq(quizzes.lessonId, lessons.id))
-    .leftJoin(
-      quizAttempts,
-      and(
-        eq(quizAttempts.quizId, quizzes.id),
-        eq(quizAttempts.userId, userId),
-        eq(quizAttempts.passed, true)
-      )
-    )
-    .where(eq(lessons.moduleId, moduleId))
-    .all();
-
-  const passedByQuiz = new Map<number, boolean>();
-  for (const row of rows) {
-    passedByQuiz.set(
-      row.quizId,
-      (passedByQuiz.get(row.quizId) ?? false) || row.passedAttemptId !== null
-    );
-  }
-  return (
-    passedByQuiz.size > 0 && [...passedByQuiz.values()].every(Boolean)
-  );
 }
 
 export type BackfilledBadge = {
@@ -141,17 +99,24 @@ export type BackfilledBadge = {
 
 /**
  * Scans every enrollment and stores each badge the existing data qualifies
- * for, dated to when it was actually achieved. Returns only the badges this
- * call stored, so a repeat run returns nothing.
+ * for, dated to when it was actually achieved. A completed course whose lesson
+ * completion times are missing is dated to the enrollment's completion time,
+ * or to now if that is missing too. Returns only the badges this call stored,
+ * so a repeat run returns nothing.
  */
 export function backfillBadges(): BackfilledBadge[] {
   const awarded: BackfilledBadge[] = [];
   const allEnrollments = db
-    .select({ userId: enrollments.userId, courseId: enrollments.courseId })
+    .select({
+      userId: enrollments.userId,
+      courseId: enrollments.courseId,
+      completedAt: enrollments.completedAt,
+    })
     .from(enrollments)
     .all();
 
-  for (const { userId, courseId } of allEnrollments) {
+  for (const enrollment of allEnrollments) {
+    const { userId, courseId } = enrollment;
     const courseModules = db
       .select({ id: modules.id })
       .from(modules)
@@ -172,20 +137,14 @@ export function backfillBadges(): BackfilledBadge[] {
       }
     }
 
-    const completedAt = courseCompletedAt(userId, courseId);
-    if (!completedAt) continue;
+    const completion = courseCompletion(userId, courseId);
+    if (!completion) continue;
+    const completedAt =
+      completion.lastLessonCompletedAt ??
+      enrollment.completedAt ??
+      new Date().toISOString();
 
-    // Only fill a missing timestamp; never overwrite a recorded completion.
-    db.update(enrollments)
-      .set({ completedAt })
-      .where(
-        and(
-          eq(enrollments.userId, userId),
-          eq(enrollments.courseId, courseId),
-          isNull(enrollments.completedAt)
-        )
-      )
-      .run();
+    setEnrollmentCompletedAtIfUnset(userId, courseId, completedAt);
 
     if (insertBadge(userId, BadgeType.CourseCompleted, courseId, completedAt)) {
       awarded.push({
@@ -200,9 +159,11 @@ export function backfillBadges(): BackfilledBadge[] {
   return awarded;
 }
 
-// When the course qualifies (see isCourseComplete), returns the latest lesson
-// completion timestamp; otherwise null.
-function courseCompletedAt(userId: number, courseId: number) {
+// A course qualifies when it has at least one lesson and every lesson is
+// completed by the user; quizzes are not required. Returns null when it does
+// not qualify, otherwise the latest recorded lesson completion time (null if
+// no completed lesson has a timestamp).
+function courseCompletion(userId: number, courseId: number) {
   const rows = db
     .select({
       status: lessonProgress.status,
@@ -226,11 +187,13 @@ function courseCompletedAt(userId: number, courseId: number) {
   ) {
     return null;
   }
-  return latest(rows.map((row) => row.completedAt));
+  return { lastLessonCompletedAt: latest(rows.map((row) => row.completedAt)) };
 }
 
-// When the module qualifies (see isModuleMastered), returns the latest of each
-// quiz's earliest passing attempt; otherwise null.
+// A module qualifies when it has at least one quiz and every quiz has at least
+// one passing attempt by the user; later failed attempts do not matter.
+// Returns null when it does not qualify, otherwise the latest of each quiz's
+// earliest passing attempt (attemptedAt is never null).
 function moduleMasteredAt(userId: number, moduleId: number) {
   const rows = db
     .select({ quizId: quizzes.id, attemptedAt: quizAttempts.attemptedAt })
@@ -262,6 +225,17 @@ function moduleMasteredAt(userId: number, moduleId: number) {
     return null;
   }
   return latest(firstPasses);
+}
+
+// The display title shared by toasts and the dashboard.
+function badgeTitle(
+  type: BadgeType,
+  courseTitle: string,
+  moduleTitle?: string | null
+) {
+  return type === BadgeType.ModuleMastered
+    ? `Mastered: ${moduleTitle}`
+    : `Completed: ${courseTitle}`;
 }
 
 // ISO-8601 strings sort chronologically. Null entries are ignored.
@@ -363,10 +337,7 @@ export function getBadgesForUser(userId: number): CourseBadgeGroup[] {
     }
     group.badges.push({
       type: row.type,
-      title:
-        row.type === BadgeType.ModuleMastered
-          ? `Mastered: ${row.moduleTitle}`
-          : `Completed: ${row.courseTitle}`,
+      title: badgeTitle(row.type, row.courseTitle, row.moduleTitle),
       awardedAt: row.awardedAt,
     });
   }

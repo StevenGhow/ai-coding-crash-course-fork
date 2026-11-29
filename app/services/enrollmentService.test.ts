@@ -24,6 +24,7 @@ import {
   getUserEnrolledCourses,
   getCourseEnrolledStudents,
   markEnrollmentComplete,
+  setEnrollmentCompletedAtIfUnset,
 } from "./enrollmentService";
 
 describe("enrollmentService", () => {
@@ -101,6 +102,41 @@ describe("enrollmentService", () => {
       unenrollUser(base.user.id, base.course.id);
 
       expect(isUserEnrolled(base.user.id, base.course.id)).toBe(false);
+    });
+  });
+
+  describe("setEnrollmentCompletedAtIfUnset", () => {
+    it("records the given completion time on an incomplete enrollment", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+
+      setEnrollmentCompletedAtIfUnset(
+        base.user.id,
+        base.course.id,
+        "2026-01-05T10:00:00.000Z"
+      );
+
+      expect(findEnrollment(base.user.id, base.course.id)?.completedAt).toBe(
+        "2026-01-05T10:00:00.000Z"
+      );
+    });
+
+    it("never overwrites an existing completion time", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      setEnrollmentCompletedAtIfUnset(
+        base.user.id,
+        base.course.id,
+        "2026-01-05T10:00:00.000Z"
+      );
+
+      setEnrollmentCompletedAtIfUnset(
+        base.user.id,
+        base.course.id,
+        "2026-02-01T10:00:00.000Z"
+      );
+
+      expect(findEnrollment(base.user.id, base.course.id)?.completedAt).toBe(
+        "2026-01-05T10:00:00.000Z"
+      );
     });
   });
 

@@ -1,4 +1,4 @@
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and, isNull, sql } from "drizzle-orm";
 import { db } from "~/db";
 import {
   enrollments,
@@ -119,6 +119,27 @@ export function markEnrollmentComplete(userId: number, courseId: number) {
     )
     .returning()
     .get();
+}
+
+/**
+ * Records `completedAt` as the enrollment's completion time unless one is
+ * already recorded; an existing completion is never overwritten.
+ */
+export function setEnrollmentCompletedAtIfUnset(
+  userId: number,
+  courseId: number,
+  completedAt: string
+) {
+  db.update(enrollments)
+    .set({ completedAt })
+    .where(
+      and(
+        eq(enrollments.userId, userId),
+        eq(enrollments.courseId, courseId),
+        isNull(enrollments.completedAt)
+      )
+    )
+    .run();
 }
 
 export function getUserEnrolledCourses(userId: number) {
