@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestDb, seedBaseData } from "~/test/setup";
 import * as schema from "~/db/schema";
 
@@ -12,8 +12,12 @@ vi.mock("~/db", () => ({
 }));
 
 // Import after mock so the services pick up the test db
-import { awardBadgesForLesson } from "./badgeService";
-import { enrollUser, findEnrollment } from "./enrollmentService";
+import { awardBadgesForLesson, backfillBadges } from "./badgeService";
+import {
+  enrollUser,
+  findEnrollment,
+  markEnrollmentComplete,
+} from "./enrollmentService";
 import { markLessonComplete, resetLessonProgress } from "./progressService";
 import { createQuiz, recordAttempt } from "./quizService";
 
@@ -232,6 +236,148 @@ describe("badgeService", () => {
       recordAttempt(base.user.id, quiz.id, 1, true);
 
       expect(awardBadgesForLesson(base.user.id, lessons[0].id)).toEqual([]);
+    });
+  });
+
+  describe("backfillBadges", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function at(iso: string) {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(iso));
+    }
+
+    it("awards the course badge dated to the latest lesson completion", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const { lessons } = createModuleWithLessons(base.course.id, "M", 1, 2);
+      at("2026-01-05T10:00:00.000Z");
+      markLessonComplete(base.user.id, lessons[1].id);
+      at("2026-01-03T10:00:00.000Z");
+      markLessonComplete(base.user.id, lessons[0].id);
+      vi.useRealTimers();
+
+      expect(backfillBadges()).toEqual([
+        {
+          userId: base.user.id,
+          type: schema.BadgeType.CourseCompleted,
+          targetId: base.course.id,
+          awardedAt: "2026-01-05T10:00:00.000Z",
+        },
+      ]);
+    });
+
+    it("sets the missing enrollment completion timestamp to the course completion time", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const { lessons } = createModuleWithLessons(base.course.id, "M", 1, 1);
+      at("2026-01-05T10:00:00.000Z");
+      markLessonComplete(base.user.id, lessons[0].id);
+      vi.useRealTimers();
+
+      backfillBadges();
+
+      expect(findEnrollment(base.user.id, base.course.id)?.completedAt).toBe(
+        "2026-01-05T10:00:00.000Z"
+      );
+    });
+
+    it("keeps an existing enrollment completion timestamp", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const { lessons } = createModuleWithLessons(base.course.id, "M", 1, 1);
+      at("2026-01-05T10:00:00.000Z");
+      markLessonComplete(base.user.id, lessons[0].id);
+      at("2026-01-06T10:00:00.000Z");
+      markEnrollmentComplete(base.user.id, base.course.id);
+      vi.useRealTimers();
+
+      backfillBadges();
+
+      expect(findEnrollment(base.user.id, base.course.id)?.completedAt).toBe(
+        "2026-01-06T10:00:00.000Z"
+      );
+    });
+
+    it("awards the module badge dated to the latest of each quiz's earliest pass", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const { module, lessons } = createModuleWithLessons(
+        base.course.id,
+        "M",
+        1,
+        3
+      );
+      const quizA = createQuiz(lessons[0].id, "Quiz A", 0.7);
+      const quizB = createQuiz(lessons[1].id, "Quiz B", 0.7);
+      at("2026-02-01T10:00:00.000Z");
+      recordAttempt(base.user.id, quizA.id, 1, true);
+      at("2026-02-02T10:00:00.000Z");
+      recordAttempt(base.user.id, quizB.id, 0.2, false);
+      at("2026-02-03T10:00:00.000Z");
+      recordAttempt(base.user.id, quizB.id, 0.9, true);
+      at("2026-02-10T10:00:00.000Z");
+      recordAttempt(base.user.id, quizA.id, 1, true);
+      recordAttempt(base.user.id, quizB.id, 1, true);
+      vi.useRealTimers();
+
+      expect(backfillBadges()).toEqual([
+        {
+          userId: base.user.id,
+          type: schema.BadgeType.ModuleMastered,
+          targetId: module.id,
+          awardedAt: "2026-02-03T10:00:00.000Z",
+        },
+      ]);
+    });
+
+    it("awards no module badge for a module with zero quizzes or an unpassed quiz", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      createModuleWithLessons(base.course.id, "No quizzes", 1, 1);
+      const { lessons } = createModuleWithLessons(base.course.id, "M", 2, 2);
+      const quizA = createQuiz(lessons[0].id, "Quiz A", 0.7);
+      createQuiz(lessons[1].id, "Quiz B", 0.7);
+      recordAttempt(base.user.id, quizA.id, 1, true);
+
+      expect(backfillBadges()).toEqual([]);
+    });
+
+    it("is idempotent: a second run awards nothing and does not error", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const { lessons } = createModuleWithLessons(base.course.id, "M", 1, 1);
+      const quiz = createQuiz(lessons[0].id, "Quiz", 0.7);
+      markLessonComplete(base.user.id, lessons[0].id);
+      recordAttempt(base.user.id, quiz.id, 1, true);
+
+      expect(backfillBadges()).toHaveLength(2);
+      expect(backfillBadges()).toEqual([]);
+      // Badges held from the backfill are not awarded again live either.
+      expect(awardBadgesForLesson(base.user.id, lessons[0].id)).toEqual([]);
+    });
+
+    it("skips badges the user already holds", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const { lessons } = createModuleWithLessons(base.course.id, "M", 1, 1);
+      markLessonComplete(base.user.id, lessons[0].id);
+      awardBadgesForLesson(base.user.id, lessons[0].id);
+
+      expect(backfillBadges()).toEqual([]);
+    });
+
+    it("awards no course badge for a course with zero lessons", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+
+      expect(backfillBadges()).toEqual([]);
+      expect(
+        findEnrollment(base.user.id, base.course.id)?.completedAt
+      ).toBeNull();
+    });
+
+    it("awards nothing to a user who is not enrolled", () => {
+      const { lessons } = createModuleWithLessons(base.course.id, "M", 1, 1);
+      const quiz = createQuiz(lessons[0].id, "Quiz", 0.7);
+      markLessonComplete(base.user.id, lessons[0].id);
+      recordAttempt(base.user.id, quiz.id, 1, true);
+
+      expect(backfillBadges()).toEqual([]);
     });
   });
 });

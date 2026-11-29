@@ -1,4 +1,4 @@
-import { eq, and } from "drizzle-orm";
+import { eq, and, isNull } from "drizzle-orm";
 import { db } from "~/db";
 import {
   userBadges,
@@ -8,6 +8,7 @@ import {
   lessonProgress,
   quizzes,
   quizAttempts,
+  enrollments,
   BadgeType,
   LessonProgressStatus,
 } from "~/db/schema";
@@ -131,12 +132,158 @@ function isModuleMastered(userId: number, moduleId: number) {
   );
 }
 
+export type BackfilledBadge = {
+  userId: number;
+  type: BadgeType;
+  targetId: number;
+  awardedAt: string;
+};
+
+/**
+ * Scans every enrollment and stores each badge the existing data qualifies
+ * for, dated to when it was actually achieved. Returns only the badges this
+ * call stored, so a repeat run returns nothing.
+ */
+export function backfillBadges(): BackfilledBadge[] {
+  const awarded: BackfilledBadge[] = [];
+  const allEnrollments = db
+    .select({ userId: enrollments.userId, courseId: enrollments.courseId })
+    .from(enrollments)
+    .all();
+
+  for (const { userId, courseId } of allEnrollments) {
+    const courseModules = db
+      .select({ id: modules.id })
+      .from(modules)
+      .where(eq(modules.courseId, courseId))
+      .all();
+    for (const { id: moduleId } of courseModules) {
+      const masteredAt = moduleMasteredAt(userId, moduleId);
+      if (
+        masteredAt &&
+        insertBadge(userId, BadgeType.ModuleMastered, moduleId, masteredAt)
+      ) {
+        awarded.push({
+          userId,
+          type: BadgeType.ModuleMastered,
+          targetId: moduleId,
+          awardedAt: masteredAt,
+        });
+      }
+    }
+
+    const completedAt = courseCompletedAt(userId, courseId);
+    if (!completedAt) continue;
+
+    // Only fill a missing timestamp; never overwrite a recorded completion.
+    db.update(enrollments)
+      .set({ completedAt })
+      .where(
+        and(
+          eq(enrollments.userId, userId),
+          eq(enrollments.courseId, courseId),
+          isNull(enrollments.completedAt)
+        )
+      )
+      .run();
+
+    if (insertBadge(userId, BadgeType.CourseCompleted, courseId, completedAt)) {
+      awarded.push({
+        userId,
+        type: BadgeType.CourseCompleted,
+        targetId: courseId,
+        awardedAt: completedAt,
+      });
+    }
+  }
+
+  return awarded;
+}
+
+// When the course qualifies (see isCourseComplete), returns the latest lesson
+// completion timestamp; otherwise null.
+function courseCompletedAt(userId: number, courseId: number) {
+  const rows = db
+    .select({
+      status: lessonProgress.status,
+      completedAt: lessonProgress.completedAt,
+    })
+    .from(lessons)
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .leftJoin(
+      lessonProgress,
+      and(
+        eq(lessonProgress.lessonId, lessons.id),
+        eq(lessonProgress.userId, userId)
+      )
+    )
+    .where(eq(modules.courseId, courseId))
+    .all();
+
+  if (
+    rows.length === 0 ||
+    !rows.every((row) => row.status === LessonProgressStatus.Completed)
+  ) {
+    return null;
+  }
+  return latest(rows.map((row) => row.completedAt));
+}
+
+// When the module qualifies (see isModuleMastered), returns the latest of each
+// quiz's earliest passing attempt; otherwise null.
+function moduleMasteredAt(userId: number, moduleId: number) {
+  const rows = db
+    .select({ quizId: quizzes.id, attemptedAt: quizAttempts.attemptedAt })
+    .from(quizzes)
+    .innerJoin(lessons, eq(quizzes.lessonId, lessons.id))
+    .leftJoin(
+      quizAttempts,
+      and(
+        eq(quizAttempts.quizId, quizzes.id),
+        eq(quizAttempts.userId, userId),
+        eq(quizAttempts.passed, true)
+      )
+    )
+    .where(eq(lessons.moduleId, moduleId))
+    .all();
+
+  const firstPassByQuiz = new Map<number, string | null>();
+  for (const { quizId, attemptedAt } of rows) {
+    const current = firstPassByQuiz.get(quizId) ?? null;
+    if (attemptedAt && (!current || attemptedAt < current)) {
+      firstPassByQuiz.set(quizId, attemptedAt);
+    } else if (!firstPassByQuiz.has(quizId)) {
+      firstPassByQuiz.set(quizId, null);
+    }
+  }
+
+  const firstPasses = [...firstPassByQuiz.values()];
+  if (firstPasses.length === 0 || firstPasses.some((ts) => ts === null)) {
+    return null;
+  }
+  return latest(firstPasses);
+}
+
+// ISO-8601 strings sort chronologically. Null entries are ignored.
+function latest(timestamps: (string | null)[]) {
+  let result: string | null = null;
+  for (const ts of timestamps) {
+    if (ts && (!result || ts > result)) result = ts;
+  }
+  return result;
+}
+
 // Returns true when a new badge row was stored, false if the user already
-// held it.
-function insertBadge(userId: number, type: BadgeType, targetId: number) {
+// held it. `awardedAt` defaults to now.
+function insertBadge(
+  userId: number,
+  type: BadgeType,
+  targetId: number,
+  awardedAt?: string
+) {
   const inserted = db
     .insert(userBadges)
-    .values({ userId, type, targetId })
+    .values({ userId, type, targetId, ...(awardedAt && { awardedAt }) })
     .onConflictDoNothing()
     .returning()
     .get();

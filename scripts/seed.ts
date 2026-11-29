@@ -11,8 +11,8 @@ import {
   LessonProgressStatus,
   QuestionType,
   TeamMemberRole,
-  BadgeType,
 } from "../app/db/schema";
+import { backfillBadges } from "../app/services/badgeService";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1658,20 +1658,6 @@ You've completed the Building REST APIs course. You now have the skills to build
 
   console.log("Created lesson progress records.");
 
-  // ─── Badges ───
-  // James finished every lesson of course 1, so he holds its course badge,
-  // dated to his last lesson completion.
-  db.insert(schema.userBadges)
-    .values({
-      userId: students[1].id,
-      type: BadgeType.CourseCompleted,
-      targetId: course1.id,
-      awardedAt: daysAgo(45 - (course1LessonIds.length - 1)),
-    })
-    .run();
-
-  console.log("Created 1 badge.");
-
   // ─── Quiz Attempts ───
 
   // Helper to record a quiz attempt with answers
@@ -1929,6 +1915,12 @@ You've completed the Building REST APIs course. You now have the skills to build
     `Created 1 team with Bossy McBossface as admin, 1 team purchase, and ${seededCoupons.length} coupons (2 redeemed, 3 available).`
   );
 
+  // ─── Badges ───
+  // Awarded from the progress and quiz data above, exactly as on an existing
+  // database, so badges are dated to when each student actually earned them.
+  const badges = backfillBadges();
+  console.log(`Backfilled ${badges.length} badges.`);
+
   console.log("\n✓ Seed complete!");
   console.log("  Users: 9 (1 admin, 2 instructors, 6 students)");
   console.log("  Categories: 5");
@@ -1938,7 +1930,7 @@ You've completed the Building REST APIs course. You now have the skills to build
   console.log("  Quizzes: 3");
   console.log("  Enrollments: 7");
   console.log("  Course ratings: 6");
-  console.log("  Badges: 1");
+  console.log(`  Badges: ${badges.length}`);
   console.log("  Lesson comments: 15 (4 questions awaiting an answer)");
   console.log("  Purchases: 6 (5 individual + 1 team)");
   console.log("  Teams: 1 (with 5 coupons)");
