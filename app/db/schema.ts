@@ -36,6 +36,11 @@ export enum TeamMemberRole {
   Member = "member",
 }
 
+export enum BadgeType {
+  CourseCompleted = "course_completed",
+  ModuleMastered = "module_mastered",
+}
+
 // ─── Tables ───
 
 export const users = sqliteTable("users", {
@@ -324,3 +329,28 @@ export const videoWatchEvents = sqliteTable("video_watch_events", {
     .notNull()
     .$defaultFn(() => new Date().toISOString()),
 });
+
+export const userBadges = sqliteTable(
+  "user_badges",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id),
+    type: text("type").notNull().$type<BadgeType>(),
+    // A course id for CourseCompleted, a module id for ModuleMastered. No FK
+    // because the referenced table depends on type; badges are never revoked,
+    // so the target may later be deleted.
+    targetId: integer("target_id").notNull(),
+    awardedAt: text("awarded_at")
+      .notNull()
+      .$defaultFn(() => new Date().toISOString()),
+  },
+  (table) => [
+    uniqueIndex("user_badges_user_type_target_unique").on(
+      table.userId,
+      table.type,
+      table.targetId
+    ),
+  ]
+);

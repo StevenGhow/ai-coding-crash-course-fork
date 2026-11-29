@@ -11,6 +11,7 @@ import {
   LessonProgressStatus,
   QuestionType,
   TeamMemberRole,
+  BadgeType,
 } from "../app/db/schema";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -45,6 +46,7 @@ async function seed() {
 
   // Drop and recreate tables for a clean seed
   sqlite.exec(`
+    DROP TABLE IF EXISTS user_badges;
     DROP TABLE IF EXISTS comments;
     DROP TABLE IF EXISTS course_ratings;
     DROP TABLE IF EXISTS video_watch_events;
@@ -1656,6 +1658,20 @@ You've completed the Building REST APIs course. You now have the skills to build
 
   console.log("Created lesson progress records.");
 
+  // ─── Badges ───
+  // James finished every lesson of course 1, so he holds its course badge,
+  // dated to his last lesson completion.
+  db.insert(schema.userBadges)
+    .values({
+      userId: students[1].id,
+      type: BadgeType.CourseCompleted,
+      targetId: course1.id,
+      awardedAt: daysAgo(45 - (course1LessonIds.length - 1)),
+    })
+    .run();
+
+  console.log("Created 1 badge.");
+
   // ─── Quiz Attempts ───
 
   // Helper to record a quiz attempt with answers
@@ -1922,6 +1938,7 @@ You've completed the Building REST APIs course. You now have the skills to build
   console.log("  Quizzes: 3");
   console.log("  Enrollments: 7");
   console.log("  Course ratings: 6");
+  console.log("  Badges: 1");
   console.log("  Lesson comments: 15 (4 questions awaiting an answer)");
   console.log("  Purchases: 6 (5 individual + 1 team)");
   console.log("  Teams: 1 (with 5 coupons)");
