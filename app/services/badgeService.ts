@@ -6,13 +6,15 @@ import {
   modules,
   lessons,
   lessonProgress,
+  quizzes,
+  quizAttempts,
   BadgeType,
   LessonProgressStatus,
 } from "~/db/schema";
 import { findEnrollment, markEnrollmentComplete } from "./enrollmentService";
 
 // ─── Badge Service ───
-// Awards badges for course completion (and, later, module mastery). Badges are
+// Awards badges for course completion and module mastery. Badges are
 // never revoked or re-evaluated once stored; the unique index on
 // (userId, type, targetId) guarantees each is awarded at most once.
 
@@ -20,6 +22,8 @@ export type AwardedBadge = {
   type: BadgeType;
   title: string;
   courseTitle: string;
+  /** Set for module_mastered badges. */
+  moduleTitle?: string;
 };
 
 /**
@@ -34,6 +38,7 @@ export function awardBadgesForLesson(
   const context = db
     .select({
       moduleId: modules.id,
+      moduleTitle: modules.title,
       courseId: courses.id,
       courseTitle: courses.title,
     })
@@ -47,6 +52,17 @@ export function awardBadgesForLesson(
   if (!findEnrollment(userId, context.courseId)) return [];
 
   const awarded: AwardedBadge[] = [];
+
+  if (isModuleMastered(userId, context.moduleId)) {
+    if (insertBadge(userId, BadgeType.ModuleMastered, context.moduleId)) {
+      awarded.push({
+        type: BadgeType.ModuleMastered,
+        title: `Mastered: ${context.moduleTitle}`,
+        courseTitle: context.courseTitle,
+        moduleTitle: context.moduleTitle,
+      });
+    }
+  }
 
   if (isCourseComplete(userId, context.courseId)) {
     if (insertBadge(userId, BadgeType.CourseCompleted, context.courseId)) {
@@ -82,6 +98,36 @@ function isCourseComplete(userId: number, courseId: number) {
   return (
     rows.length > 0 &&
     rows.every((row) => row.status === LessonProgressStatus.Completed)
+  );
+}
+
+// A module qualifies when it has at least one quiz and every quiz has at least
+// one passing attempt by the user. Later failed attempts do not matter.
+function isModuleMastered(userId: number, moduleId: number) {
+  const rows = db
+    .select({ quizId: quizzes.id, passedAttemptId: quizAttempts.id })
+    .from(quizzes)
+    .innerJoin(lessons, eq(quizzes.lessonId, lessons.id))
+    .leftJoin(
+      quizAttempts,
+      and(
+        eq(quizAttempts.quizId, quizzes.id),
+        eq(quizAttempts.userId, userId),
+        eq(quizAttempts.passed, true)
+      )
+    )
+    .where(eq(lessons.moduleId, moduleId))
+    .all();
+
+  const passedByQuiz = new Map<number, boolean>();
+  for (const row of rows) {
+    passedByQuiz.set(
+      row.quizId,
+      (passedByQuiz.get(row.quizId) ?? false) || row.passedAttemptId !== null
+    );
+  }
+  return (
+    passedByQuiz.size > 0 && [...passedByQuiz.values()].every(Boolean)
   );
 }
 

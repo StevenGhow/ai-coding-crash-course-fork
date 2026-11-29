@@ -15,6 +15,7 @@ vi.mock("~/db", () => ({
 import { awardBadgesForLesson } from "./badgeService";
 import { enrollUser, findEnrollment } from "./enrollmentService";
 import { markLessonComplete, resetLessonProgress } from "./progressService";
+import { createQuiz, recordAttempt } from "./quizService";
 
 function createModuleWithLessons(
   courseId: number,
@@ -115,6 +116,121 @@ describe("badgeService", () => {
 
       // Completing again does not re-award: the original badge is still held.
       markLessonComplete(base.user.id, lessons[0].id);
+      expect(awardBadgesForLesson(base.user.id, lessons[0].id)).toEqual([]);
+    });
+  });
+
+  describe("awardBadgesForLesson — module mastered", () => {
+    it("awards the module badge when the last unpassed quiz in the module is passed", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const { lessons } = createModuleWithLessons(base.course.id, "Basics", 1, 3);
+      const q1 = createQuiz(lessons[0].id, "Quiz 1", 0.7);
+      const q2 = createQuiz(lessons[1].id, "Quiz 2", 0.7);
+      recordAttempt(base.user.id, q1.id, 1, true);
+
+      expect(awardBadgesForLesson(base.user.id, lessons[0].id)).toEqual([]);
+
+      recordAttempt(base.user.id, q2.id, 0.8, true);
+
+      expect(awardBadgesForLesson(base.user.id, lessons[1].id)).toEqual([
+        {
+          type: schema.BadgeType.ModuleMastered,
+          title: "Mastered: Basics",
+          courseTitle: "Test Course",
+          moduleTitle: "Basics",
+        },
+      ]);
+    });
+
+    it("awards no module badge for a module with zero quizzes", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const { lessons } = createModuleWithLessons(base.course.id, "No Quiz", 1, 1);
+      markLessonComplete(base.user.id, lessons[0].id);
+
+      expect(
+        awardBadgesForLesson(base.user.id, lessons[0].id).map((b) => b.type)
+      ).toEqual([schema.BadgeType.CourseCompleted]);
+    });
+
+    it("awards nothing while a quiz in the module has only failed attempts", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const { lessons } = createModuleWithLessons(base.course.id, "Basics", 1, 1);
+      const quiz = createQuiz(lessons[0].id, "Quiz", 0.7);
+      recordAttempt(base.user.id, quiz.id, 0.2, false);
+
+      expect(awardBadgesForLesson(base.user.id, lessons[0].id)).toEqual([]);
+    });
+
+    it("still awards the module badge when a failed retake follows a pass", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const { lessons } = createModuleWithLessons(base.course.id, "Basics", 1, 1);
+      const quiz = createQuiz(lessons[0].id, "Quiz", 0.7);
+      recordAttempt(base.user.id, quiz.id, 0.9, true);
+      recordAttempt(base.user.id, quiz.id, 0.1, false);
+
+      expect(awardBadgesForLesson(base.user.id, lessons[0].id)).toEqual([
+        {
+          type: schema.BadgeType.ModuleMastered,
+          title: "Mastered: Basics",
+          courseTitle: "Test Course",
+          moduleTitle: "Basics",
+        },
+      ]);
+    });
+
+    it("does not re-award the module badge after a failed retake", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const { lessons } = createModuleWithLessons(base.course.id, "Basics", 1, 1);
+      const quiz = createQuiz(lessons[0].id, "Quiz", 0.7);
+      recordAttempt(base.user.id, quiz.id, 0.9, true);
+      expect(awardBadgesForLesson(base.user.id, lessons[0].id)).toHaveLength(1);
+
+      recordAttempt(base.user.id, quiz.id, 0.1, false);
+      expect(awardBadgesForLesson(base.user.id, lessons[0].id)).toEqual([]);
+    });
+
+    it("only evaluates the module containing the lesson", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const m1 = createModuleWithLessons(base.course.id, "M1", 1, 1);
+      const m2 = createModuleWithLessons(base.course.id, "M2", 2, 1);
+      const q1 = createQuiz(m1.lessons[0].id, "Quiz 1", 0.7);
+      createQuiz(m2.lessons[0].id, "Quiz 2", 0.7);
+      recordAttempt(base.user.id, q1.id, 1, true);
+
+      expect(
+        awardBadgesForLesson(base.user.id, m1.lessons[0].id).map((b) => b.title)
+      ).toEqual(["Mastered: M1"]);
+      expect(awardBadgesForLesson(base.user.id, m2.lessons[0].id)).toEqual([]);
+    });
+
+    it("returns both a module badge and a course badge from one call", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      const { lessons } = createModuleWithLessons(base.course.id, "Final", 1, 1);
+      const quiz = createQuiz(lessons[0].id, "Quiz", 0.7);
+      markLessonComplete(base.user.id, lessons[0].id);
+      recordAttempt(base.user.id, quiz.id, 1, true);
+
+      expect(awardBadgesForLesson(base.user.id, lessons[0].id)).toEqual([
+        {
+          type: schema.BadgeType.ModuleMastered,
+          title: "Mastered: Final",
+          courseTitle: "Test Course",
+          moduleTitle: "Final",
+        },
+        {
+          type: schema.BadgeType.CourseCompleted,
+          title: "Completed: Test Course",
+          courseTitle: "Test Course",
+        },
+      ]);
+      expect(awardBadgesForLesson(base.user.id, lessons[0].id)).toEqual([]);
+    });
+
+    it("awards no module badge when the user is not enrolled", () => {
+      const { lessons } = createModuleWithLessons(base.course.id, "Basics", 1, 1);
+      const quiz = createQuiz(lessons[0].id, "Quiz", 0.7);
+      recordAttempt(base.user.id, quiz.id, 1, true);
+
       expect(awardBadgesForLesson(base.user.id, lessons[0].id)).toEqual([]);
     });
   });
