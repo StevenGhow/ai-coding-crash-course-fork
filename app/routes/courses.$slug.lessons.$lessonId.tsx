@@ -436,7 +436,8 @@ export async function action({ params, request }: Route.ActionArgs) {
       throw data("Failed to score quiz", { status: 500 });
     }
 
-    return { quizResult: result };
+    const badges = awardBadgesForLesson(currentUserId, lessonId);
+    return { quizResult: result, badges };
   }
 
   throw data("Invalid action", { status: 400 });
@@ -524,6 +525,10 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
   }, [justCompleted, nextLesson, course.slug, navigate]);
 
   const quizResult = quizFetcher.data?.quizResult ?? null;
+  const newQuizBadges = quizFetcher.data?.badges;
+  useEffect(() => {
+    if (newQuizBadges) showBadgeToasts(newQuizBadges);
+  }, [newQuizBadges]);
   const isSubmittingQuiz = quizFetcher.state !== "idle";
 
   if (pppBlocked) {

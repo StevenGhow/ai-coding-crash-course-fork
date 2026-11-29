@@ -1,6 +1,7 @@
 import { Link } from "react-router";
 import { toast } from "sonner";
-import { Trophy } from "lucide-react";
+import { Award, Trophy } from "lucide-react";
+import { BadgeType } from "~/db/schema";
 import type { AwardedBadge } from "~/services/badgeService";
 
 // Id of the top-right Toaster mounted in the app layout. Badge toasts go there
@@ -16,7 +17,12 @@ export function showBadgeToasts(badges: AwardedBadge[]) {
       id: `badge-${badge.type}-${badge.title}`,
       toasterId: BADGE_TOASTER_ID,
       description: badge.title,
-      icon: <Trophy className="size-4 text-amber-500" />,
+      icon:
+        badge.type === BadgeType.ModuleMastered ? (
+          <Award className="size-4 text-sky-500" />
+        ) : (
+          <Trophy className="size-4 text-amber-500" />
+        ),
       duration: 6000,
       closeButton: true,
       action: (
