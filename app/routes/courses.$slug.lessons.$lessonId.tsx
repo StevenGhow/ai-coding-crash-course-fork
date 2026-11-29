@@ -40,6 +40,8 @@ import {
   getBestAttempt,
 } from "~/services/quizService";
 import { computeResult } from "~/services/quizScoringService";
+import { awardBadgesForLesson } from "~/services/badgeService";
+import { showBadgeToasts } from "~/components/badge-toast";
 import { LessonProgressStatus } from "~/db/schema";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
@@ -407,7 +409,8 @@ export async function action({ params, request }: Route.ActionArgs) {
 
   if (intent === "mark-complete") {
     markLessonComplete(currentUserId, lessonId);
-    return { success: true };
+    const badges = awardBadgesForLesson(currentUserId, lessonId);
+    return { success: true, badges };
   }
 
   if (intent === "submit-quiz") {
@@ -505,6 +508,13 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
 
   const isCompleted =
     lessonStatus === LessonProgressStatus.Completed || justCompleted;
+
+  // Fire badge toasts before navigating. They render in the layout's top-right
+  // Toaster, so they survive the navigation to the next lesson.
+  const newBadges = fetcher.data?.badges;
+  useEffect(() => {
+    if (newBadges) showBadgeToasts(newBadges);
+  }, [newBadges]);
 
   // Navigate to next lesson after marking complete
   useEffect(() => {
