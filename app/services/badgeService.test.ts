@@ -12,7 +12,11 @@ vi.mock("~/db", () => ({
 }));
 
 // Import after mock so the services pick up the test db
-import { awardBadgesForLesson, backfillBadges } from "./badgeService";
+import {
+  awardBadgesForLesson,
+  backfillBadges,
+  getBadgesForUser,
+} from "./badgeService";
 import {
   enrollUser,
   findEnrollment,
@@ -236,6 +240,108 @@ describe("badgeService", () => {
       recordAttempt(base.user.id, quiz.id, 1, true);
 
       expect(awardBadgesForLesson(base.user.id, lessons[0].id)).toEqual([]);
+    });
+  });
+
+  describe("getBadgesForUser", () => {
+    function insertBadge(
+      userId: number,
+      type: schema.BadgeType,
+      targetId: number,
+      awardedAt: string
+    ) {
+      testDb
+        .insert(schema.userBadges)
+        .values({ userId, type, targetId, awardedAt })
+        .run();
+    }
+
+    it("returns an empty list for a user with no badges", () => {
+      expect(getBadgesForUser(base.user.id)).toEqual([]);
+    });
+
+    it("returns a course badge with display data under its course", () => {
+      insertBadge(
+        base.user.id,
+        schema.BadgeType.CourseCompleted,
+        base.course.id,
+        "2026-03-01T10:00:00.000Z"
+      );
+
+      expect(getBadgesForUser(base.user.id)).toEqual([
+        {
+          courseId: base.course.id,
+          courseTitle: "Test Course",
+          badges: [
+            {
+              type: schema.BadgeType.CourseCompleted,
+              title: "Completed: Test Course",
+              awardedAt: "2026-03-01T10:00:00.000Z",
+            },
+          ],
+        },
+      ]);
+    });
+
+    it("groups module and course badges by course, with module titles resolved", () => {
+      const other = testDb
+        .insert(schema.courses)
+        .values({
+          title: "Another Course",
+          slug: "another-course",
+          description: "Another",
+          salesCopy: "Another",
+          instructorId: base.instructor.id,
+          categoryId: base.category.id,
+          status: schema.CourseStatus.Published,
+        })
+        .returning()
+        .get();
+      const basics = createModuleWithLessons(base.course.id, "Basics", 1, 1);
+      const advanced = createModuleWithLessons(base.course.id, "Advanced", 2, 1);
+      const intro = createModuleWithLessons(other.id, "Intro", 1, 1);
+
+      insertBadge(base.user.id, schema.BadgeType.ModuleMastered, basics.module.id, "2026-01-01T00:00:00.000Z");
+      insertBadge(base.user.id, schema.BadgeType.ModuleMastered, intro.module.id, "2026-01-05T00:00:00.000Z");
+      insertBadge(base.user.id, schema.BadgeType.ModuleMastered, advanced.module.id, "2026-01-10T00:00:00.000Z");
+      insertBadge(base.user.id, schema.BadgeType.CourseCompleted, base.course.id, "2026-01-12T00:00:00.000Z");
+      // Another user's badge must not appear.
+      insertBadge(base.instructor.id, schema.BadgeType.CourseCompleted, other.id, "2026-01-02T00:00:00.000Z");
+
+      expect(getBadgesForUser(base.user.id)).toEqual([
+        {
+          courseId: base.course.id,
+          courseTitle: "Test Course",
+          badges: [
+            {
+              type: schema.BadgeType.ModuleMastered,
+              title: "Mastered: Basics",
+              awardedAt: "2026-01-01T00:00:00.000Z",
+            },
+            {
+              type: schema.BadgeType.ModuleMastered,
+              title: "Mastered: Advanced",
+              awardedAt: "2026-01-10T00:00:00.000Z",
+            },
+            {
+              type: schema.BadgeType.CourseCompleted,
+              title: "Completed: Test Course",
+              awardedAt: "2026-01-12T00:00:00.000Z",
+            },
+          ],
+        },
+        {
+          courseId: other.id,
+          courseTitle: "Another Course",
+          badges: [
+            {
+              type: schema.BadgeType.ModuleMastered,
+              title: "Mastered: Intro",
+              awardedAt: "2026-01-05T00:00:00.000Z",
+            },
+          ],
+        },
+      ]);
     });
   });
 

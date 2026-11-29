@@ -2,11 +2,13 @@ import { Link } from "react-router";
 import type { Route } from "./+types/dashboard";
 import { getUserEnrolledCourses } from "~/services/enrollmentService";
 import { calculateProgress, getCompletedLessonCount, getTotalLessonCount, getNextIncompleteLesson } from "~/services/progressService";
+import { getBadgesForUser } from "~/services/badgeService";
+import { BadgeType } from "~/db/schema";
 import { getCurrentUserId } from "~/lib/session";
 import { Card, CardContent, CardFooter, CardHeader } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
 import { Skeleton } from "~/components/ui/skeleton";
-import { AlertTriangle, BookOpen, CheckCircle2, GraduationCap, PlayCircle } from "lucide-react";
+import { AlertTriangle, Award, BookOpen, CheckCircle2, GraduationCap, PlayCircle, Trophy } from "lucide-react";
 import { CourseImage } from "~/components/course-image";
 import { data, isRouteErrorResponse } from "react-router";
 
@@ -59,7 +61,9 @@ export async function loader({ request }: Route.LoaderArgs) {
   const completedCourses = coursesWithProgress.filter((c) => c.isCompleted);
   const inProgressCourses = coursesWithProgress.filter((c) => !c.isCompleted);
 
-  return { inProgressCourses, completedCourses };
+  const badgeGroups = getBadgesForUser(currentUserId);
+
+  return { inProgressCourses, completedCourses, badgeGroups };
 }
 
 function DashboardCardSkeleton() {
@@ -102,7 +106,7 @@ export function HydrateFallback() {
 }
 
 export default function Dashboard({ loaderData }: Route.ComponentProps) {
-  const { inProgressCourses, completedCourses } = loaderData;
+  const { inProgressCourses, completedCourses, badgeGroups } = loaderData;
   const totalCourses = inProgressCourses.length + completedCourses.length;
 
   return (
@@ -259,7 +263,65 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
           )}
         </div>
       )}
+
+      <AchievementsSection badgeGroups={badgeGroups} />
     </div>
+  );
+}
+
+function AchievementsSection({
+  badgeGroups,
+}: {
+  badgeGroups: Route.ComponentProps["loaderData"]["badgeGroups"];
+}) {
+  return (
+    <section id="achievements" className="mt-12 scroll-mt-6">
+      <h2 className="mb-4 text-xl font-semibold">Achievements</h2>
+      {badgeGroups.length === 0 ? (
+        <div className="flex flex-col items-center justify-center rounded-lg border border-dashed py-10 text-center">
+          <Trophy className="mb-3 size-10 text-muted-foreground/50" />
+          <p className="text-sm text-muted-foreground">
+            Finish a course or pass every quiz in a module to earn badges.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {badgeGroups.map((group) => (
+            <div key={group.courseId}>
+              <h3 className="mb-3 text-sm font-medium text-muted-foreground">
+                {group.courseTitle}
+              </h3>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {group.badges.map((badge) => {
+                  const Icon =
+                    badge.type === BadgeType.CourseCompleted ? Trophy : Award;
+                  return (
+                    <Card
+                      key={`${badge.type}-${badge.title}-${badge.awardedAt}`}
+                      className="flex-row items-center gap-4 p-4"
+                    >
+                      <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                        <Icon className="size-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate font-medium">{badge.title}</p>
+                        <p className="text-sm text-muted-foreground">
+                          Earned{" "}
+                          {new Date(badge.awardedAt).toLocaleDateString(
+                            "en-US",
+                            { year: "numeric", month: "short", day: "numeric" }
+                          )}
+                        </p>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 
