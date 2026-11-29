@@ -41,7 +41,7 @@ import {
 } from "~/services/quizService";
 import { computeResult } from "~/services/quizScoringService";
 import { awardBadgesForLesson } from "~/services/badgeService";
-import { showBadgeToasts } from "~/components/badge-toast";
+import { useBadgeToasts } from "~/components/badge-toast";
 import { LessonProgressStatus } from "~/db/schema";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
@@ -512,10 +512,7 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
 
   // Fire badge toasts before navigating. They render in the layout's top-right
   // Toaster, so they survive the navigation to the next lesson.
-  const newBadges = fetcher.data?.badges;
-  useEffect(() => {
-    if (newBadges) showBadgeToasts(newBadges);
-  }, [newBadges]);
+  useBadgeToasts(fetcher.data?.badges);
 
   // Navigate to next lesson after marking complete
   useEffect(() => {
@@ -525,10 +522,7 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
   }, [justCompleted, nextLesson, course.slug, navigate]);
 
   const quizResult = quizFetcher.data?.quizResult ?? null;
-  const newQuizBadges = quizFetcher.data?.badges;
-  useEffect(() => {
-    if (newQuizBadges) showBadgeToasts(newQuizBadges);
-  }, [newQuizBadges]);
+  useBadgeToasts(quizFetcher.data?.badges);
   const isSubmittingQuiz = quizFetcher.state !== "idle";
 
   if (pppBlocked) {

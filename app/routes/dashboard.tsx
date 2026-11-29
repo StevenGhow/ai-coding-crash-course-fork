@@ -3,12 +3,12 @@ import type { Route } from "./+types/dashboard";
 import { getUserEnrolledCourses } from "~/services/enrollmentService";
 import { calculateProgress, getCompletedLessonCount, getTotalLessonCount, getNextIncompleteLesson } from "~/services/progressService";
 import { getBadgesForUser } from "~/services/badgeService";
-import { BadgeType } from "~/db/schema";
+import { BadgeIcon } from "~/components/badge-icon";
 import { getCurrentUserId } from "~/lib/session";
 import { Card, CardContent, CardFooter, CardHeader } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
 import { Skeleton } from "~/components/ui/skeleton";
-import { AlertTriangle, Award, BookOpen, CheckCircle2, GraduationCap, PlayCircle, Trophy } from "lucide-react";
+import { AlertTriangle, BookOpen, CheckCircle2, GraduationCap, PlayCircle, Trophy } from "lucide-react";
 import { CourseImage } from "~/components/course-image";
 import { data, isRouteErrorResponse } from "react-router";
 
@@ -292,30 +292,26 @@ function AchievementsSection({
                 {group.courseTitle}
               </h3>
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {group.badges.map((badge) => {
-                  const Icon =
-                    badge.type === BadgeType.CourseCompleted ? Trophy : Award;
-                  return (
-                    <Card
-                      key={`${badge.type}-${badge.title}-${badge.awardedAt}`}
-                      className="flex-row items-center gap-4 p-4"
-                    >
-                      <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-                        <Icon className="size-5" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="truncate font-medium">{badge.title}</p>
-                        <p className="text-sm text-muted-foreground">
-                          Earned{" "}
-                          {new Date(badge.awardedAt).toLocaleDateString(
-                            "en-US",
-                            { year: "numeric", month: "short", day: "numeric" }
-                          )}
-                        </p>
-                      </div>
-                    </Card>
-                  );
-                })}
+                {group.badges.map((badge) => (
+                  <Card
+                    key={`${badge.type}-${badge.title}-${badge.awardedAt}`}
+                    className="flex-row items-center gap-4 p-4"
+                  >
+                    <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                      <BadgeIcon type={badge.type} className="size-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate font-medium">{badge.title}</p>
+                      <p className="text-sm text-muted-foreground">
+                        Earned{" "}
+                        {new Date(badge.awardedAt).toLocaleDateString(
+                          "en-US",
+                          { year: "numeric", month: "short", day: "numeric" }
+                        )}
+                      </p>
+                    </div>
+                  </Card>
+                ))}
               </div>
             </div>
           ))}
